@@ -40,6 +40,38 @@ STATION_CANDIDATES = ["station_code", "station", "stn", "station_id", "imis", "c
 # `sector_id`/`warnreg` identify the warning region, `set` is the paper's train/test flag.
 LEAKY_OR_ID_COLUMNS = {"elevation_th", "sector_id", "warnreg", "set"}
 
+# Short descriptions of the most common IMIS / SNOWPACK variables (see the dataset's README for all of them).
+FEATURE_LABELS = {
+    "HN24": "new snow, last 24 h (cm)",
+    "HN72_24": "new snow, last 3 days (cm)",
+    "HN24_7d": "new snow, last 7 days (cm)",
+    "HS_mod": "snow depth, modelled (cm)",
+    "HS_meas": "snow depth, measured (cm)",
+    "SWE": "snow water equivalent",
+    "VW": "wind speed (m/s)",
+    "VW_drift": "wind speed relevant for drifting snow (m/s)",
+    "DW": "wind direction (°)",
+    "wind_trans24": "wind-transported snow, last 24 h",
+    "wind_trans24_3d": "wind-transported snow, last 3 days",
+    "wind_trans24_7d": "wind-transported snow, last 7 days",
+    "TA": "air temperature (°C)",
+    "RH": "relative humidity (%)",
+    "TSS_mod": "snow surface temperature, modelled (°C)",
+    "ISWR": "incoming shortwave radiation (W/m²)",
+    "Pen_depth": "skier penetration depth (cm)",
+    "Sn": "natural stability index",
+    "Ss": "skier stability index",
+    "sk38_pwl": "SK38 stability of the persistent weak layer",
+    "ccl_pwl": "critical crack length of the persistent weak layer",
+    "MS_Snow": "snowfall mass (SNOWPACK mass balance)",
+    "elevation_station": "station elevation (m)",
+}
+
+
+def feature_label(name: str) -> str:
+    return f"{name} · {FEATURE_LABELS[name]}" if name in FEATURE_LABELS else name
+
+
 DANGER_LABELS = {1: "1 – Low", 2: "2 – Moderate", 3: "3 – Considerable", 4: "4 – High / 5 – Very high"}
 DANGER_COLORS = {1: "#ccff66", 2: "#ffff00", 3: "#ff9900", 4: "#ff0000"}
 

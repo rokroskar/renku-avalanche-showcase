@@ -115,7 +115,7 @@ def fig_models():
 
 def fig_importance():
     top = IMPORTANCE.head(15).iloc[::-1]
-    fig = go.Figure(go.Bar(x=top["importance"], y=top["feature"], orientation="h",
+    fig = go.Figure(go.Bar(x=top["importance"], y=[D.feature_label(f) for f in top["feature"]], orientation="h",
                            error_x=dict(type="data", array=top["std"]), marker_color="#4c78a8"))
     fig.update_layout(title="What drives the prediction? (permutation importance)", xaxis_title="drop in macro-F1 when shuffled",
                       height=480, margin=dict(t=50, l=10, r=10, b=10))
@@ -269,7 +269,7 @@ with gr.Blocks(title="Avalanche danger level — Renku showcase") as demo:
                         step = float(f"{(hi - lo) / 100:.1g}")
                         lo, hi = np.floor(lo / step) * step, np.ceil(hi / step) * step
                         val = round(float(np.clip(MEDIANS[f], lo, hi)) / step) * step
-                        sliders.append(gr.Slider(round(lo, 6), round(hi, 6), value=round(val, 6), label=f, step=step))
+                        sliders.append(gr.Slider(round(lo, 6), round(hi, 6), value=round(val, 6), label=D.feature_label(f), step=step))
                     btn = gr.Button("Predict", variant="primary")
                 with gr.Column():
                     out_label = gr.HTML()

@@ -68,6 +68,7 @@ You can configure it with environment variables on the launcher:
 | `N_TREES` | `150` | Trees in the random forest |
 | `MAX_ROWS` | (all) | Subsample for quick runs |
 | `DATA_DIR` | (auto-detect) | Where the dataset is mounted |
+| `UPLOAD_WAIT` | `60` | Seconds to wait at the end so rclone can finish uploading, when `OUTPUT_DIR` is on a data connector |
 
 Each run writes `model.joblib`, `metrics.json`, `feature_importance.csv`, `test_predictions.csv.gz` and
 `figures/*.png`. Relative paths are resolved against the Renku working directory, which is where data

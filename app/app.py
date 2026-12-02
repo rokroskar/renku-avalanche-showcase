@@ -39,6 +39,8 @@ LEVEL_COLORS = {1: "#9ccc65", 2: "#fdd835", 3: "#fb8c00", 4: "#e53935"}
 
 # ----------------------------------------------------------------------------- model loading
 def load_or_train():
+    print(f"cwd={os.getcwd()} " + " ".join(f"{k}={v}" for k, v in sorted(os.environ.items()) if k.startswith(("RENKU_", "MODEL_DIR", "DATA_DIR"))), flush=True)
+    print("search roots:", [str(r) for r in D._search_roots()], flush=True)
     model_dir = M.find_model_dir()
     if model_dir is not None:
         bundle, metrics, preds = M.load_artifacts(model_dir)

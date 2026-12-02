@@ -245,14 +245,20 @@ def save(output_dir: Path, run_id: str, bundle: dict, metrics: dict, importance:
 
 
 def find_model_dir() -> Path | None:
-    """Where the app looks for a trained model: MODEL_DIR, then the default output location."""
+    """Where the app looks for a trained model.
+
+    MODEL_DIR (relative paths are tried below every place data connectors may be mounted), then the
+    default output location, then any ``*/latest/model.joblib`` a couple of levels below those places.
+    """
+    roots = D._search_roots()
     candidates = []
     if os.environ.get("MODEL_DIR"):
-        candidates.append(resolve(os.environ["MODEL_DIR"]))
+        md = Path(os.environ["MODEL_DIR"])
+        candidates += [md] if md.is_absolute() else [r / md for r in roots]
     candidates.append(default_output_dir() / "latest")
-    for root in (os.environ.get("RENKU_WORKING_DIR"), os.environ.get("RENKU_MOUNT_DIR"), "/home/renku/work"):
-        if root:
-            candidates += [Path(p).parent for p in sorted(Path(root).glob("*/latest/model.joblib"))]
+    for root in roots:
+        for pattern in ("*/latest/model.joblib", "*/*/latest/model.joblib"):
+            candidates += [Path(p).parent for p in sorted(root.glob(pattern))]
     for c in candidates:
         if (c / "model.joblib").exists() and (c / "metrics.json").exists():
             return c

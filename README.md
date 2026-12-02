@@ -60,8 +60,18 @@ You can configure it with environment variables on the launcher:
 | `DATA_DIR` | (auto-detect) | Where the dataset is mounted |
 
 Each run writes `model.joblib`, `metrics.json`, `feature_importance.csv`, `test_predictions.csv.gz` and
-`figures/*.png`. To keep them after the job ends, attach a **writable data connector** (e.g. Polybox)
-and point `OUTPUT_DIR` into it.
+`figures/*.png`. Relative paths are resolved against the Renku working directory, which is where data
+connectors are mounted.
+
+In this project, one Polybox folder is attached twice:
+
+| Connector | Mount | Used by |
+|---|---|---|
+| *model artifacts* (writable, password-protected) | `output/` | the job, with `OUTPUT_DIR=output/avalanche-showcase` |
+| *model artifacts public* (read-only public link) | `mode-artifacts-public/` | the app, with `MODEL_DIR=mode-artifacts-public/avalanche-showcase/latest` |
+
+Apps only mount public connectors that need no credentials, so the app reads the job's output
+through the read-only public link to the same folder.
 
 ### App
 The app serves:
@@ -71,9 +81,9 @@ The app serves:
 * `/gradio_api/...`: Gradio API, usable with `gradio_client`
 * `/gradio_api/mcp/`: MCP server, so AI assistants can call the predictor as a tool
 
-The app loads the model from `MODEL_DIR`, which you can point at the job's `latest/` folder on the
-writable connector. If no trained model is found, it trains a compact gradient-boosting model at
-startup, so it always works.
+The app loads the model from `MODEL_DIR` when it starts. Restart the app after a training run to
+pick up the newest model. If no trained model is found, it trains a compact gradient-boosting model
+at startup, so it always works.
 
 ```bash
 curl -s -X POST "$APP_URL/api/predict" -H 'Content-Type: application/json' \

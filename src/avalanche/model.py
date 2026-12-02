@@ -24,11 +24,16 @@ from . import data as D
 CLASSES = [1, 2, 3, 4]
 
 
+def resolve(path: str | Path) -> Path:
+    """Relative paths are taken relative to the Renku working directory, where data connectors are mounted."""
+    path = Path(path)
+    if path.is_absolute():
+        return path
+    return Path(os.environ.get("RENKU_WORKING_DIR") or os.getcwd()) / path
+
+
 def default_output_dir() -> Path:
-    if os.environ.get("OUTPUT_DIR"):
-        return Path(os.environ["OUTPUT_DIR"])
-    base = os.environ.get("RENKU_WORKING_DIR") or os.getcwd()
-    return Path(base) / "outputs"
+    return resolve(os.environ.get("OUTPUT_DIR") or "outputs")
 
 
 def build_models(n_trees: int = 150, seed: int = 42) -> dict:
@@ -85,7 +90,7 @@ def train(
     log=print,
 ) -> dict:
     t0 = time.time()
-    output_dir = Path(output_dir or default_output_dir())
+    output_dir = resolve(output_dir) if output_dir else default_output_dir()
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
     if df is None:
@@ -243,7 +248,7 @@ def find_model_dir() -> Path | None:
     """Where the app looks for a trained model: MODEL_DIR, then the default output location."""
     candidates = []
     if os.environ.get("MODEL_DIR"):
-        candidates.append(Path(os.environ["MODEL_DIR"]))
+        candidates.append(resolve(os.environ["MODEL_DIR"]))
     candidates.append(default_output_dir() / "latest")
     for root in (os.environ.get("RENKU_WORKING_DIR"), os.environ.get("RENKU_MOUNT_DIR"), "/home/renku/work"):
         if root:

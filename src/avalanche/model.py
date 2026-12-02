@@ -255,6 +255,34 @@ def save(output_dir: Path, run_id: str, bundle: dict, metrics: dict, importance:
     shutil.copytree(run_dir, latest, dirs_exist_ok=True)
     size = (run_dir / "model.joblib").stat().st_size / 1e6
     log(f"Saved run {run_id} to {run_dir} (model {size:.1f} MB) and {latest}")
+    wait_for_upload(output_dir, log=log)
+
+
+def _fuse_mount(path: Path) -> str | None:
+    """The rclone/FUSE mount point containing ``path``, if any (data connectors are mounted with rclone)."""
+    try:
+        mounts = [line.split()[1:3] for line in Path("/proc/mounts").read_text().splitlines()]
+    except OSError:
+        return None
+    path = str(Path(path).resolve())
+    hits = [mp for mp, fstype in mounts if fstype.startswith("fuse") and (path == mp or path.startswith(mp.rstrip("/") + "/"))]
+    return max(hits, key=len) if hits else None
+
+
+def wait_for_upload(output_dir: Path, log=print):
+    """Give rclone time to upload what we just wrote before the job's pod goes away.
+
+    rclone mounts cache writes and upload them a few seconds after a file is closed. A job that exits
+    right after writing can lose its last files (we lost the figures and latest/ this way). Waiting
+    here keeps the pod, and with it the rclone mount, alive until the uploads are done.
+    """
+    mount = _fuse_mount(output_dir)
+    if not mount:
+        return
+    wait = int(os.environ.get("UPLOAD_WAIT", 60))
+    log(f"Output is on a network mount ({mount}); waiting {wait}s for rclone to finish uploading.")
+    os.sync()
+    time.sleep(wait)
 
 
 def find_model_dir() -> Path | None:

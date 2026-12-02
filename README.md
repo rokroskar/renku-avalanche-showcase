@@ -36,6 +36,16 @@ Procfile                 processes of the built image: `web` (the app) and `trai
 requirements.txt         dependencies, installed when Renku builds the image
 ```
 
+## The danger map
+
+The training job also downloads the Swiss warning regions (EAWS micro-regions, `CH-<sector_id>`,
+[regions.avalanches.org](https://regions.avalanches.org), CC BY 4.0) and the IMIS station locations
+([SLF measurement API](https://measurement-api.slf.ch)), and stores them with the run in `geo/`.
+For a chosen day, each region gets the highest level predicted at any of its stations, which mirrors
+how the bulletin rates a region's most exposed terrain. Regions without a station take the level of the
+nearest rated region (within 40 km) and are drawn paler. You can switch between the model, the
+published bulletin and their difference. This is a research demo, not an avalanche forecast.
+
 ## The model
 
 Two classifiers are trained and compared: a **random forest**, the model family of the original
@@ -76,7 +86,9 @@ through the read-only public link to the same folder.
 ### App
 The app serves:
 
-* `/`: dashboard with model results, a day-by-day explorer of the held-out winters, and a what-if predictor
+* `/`: a **danger map** of Switzerland (SLF warning regions coloured by predicted or published danger
+  level, IMIS stations with their measurements), model results, a day-by-day explorer of the held-out
+  winters, and a what-if predictor
 * `/api/predict`, `/api/model`, `/api/health`: REST API (OpenAPI docs at `/docs`)
 * `/gradio_api/...`: Gradio API, usable with `gradio_client`
 * `/gradio_api/mcp/`: MCP server with two tools, `predict_danger_level` (named inputs such as

@@ -20,6 +20,10 @@ from sklearn.model_selection import train_test_split
 from sklearn.pipeline import make_pipeline
 
 from . import data as D
+from . import geo as G
+
+# Kept in the per-day predictions so the app can map them (region) and show measurements on hover.
+MAP_COLUMNS = ["sector_id", "elevation_station", "HN24", "HN72_24", "HN24_7d", "HS_mod", "VW", "TA", "RH"]
 
 CLASSES = [1, 2, 3, 4]
 
@@ -87,6 +91,7 @@ def train(
     df: pd.DataFrame | None = None,
     schema: D.Schema | None = None,
     tidy: pd.DataFrame | None = None,
+    fetch_geo: bool = True,
     log=print,
 ) -> dict:
     t0 = time.time()
@@ -160,8 +165,9 @@ def train(
     preds["predicted"] = best.classes_[proba.argmax(1)]
     for i, c in enumerate(best.classes_):
         preds[f"p{c}"] = proba[:, i].round(4)
-    for f in importance["feature"].head(8):
-        preds[f] = test_df[f].to_numpy()
+    for f in list(importance["feature"].head(8)) + MAP_COLUMNS:
+        if f in test_df and f not in preds:
+            preds[f] = test_df[f].to_numpy()
 
     bundle = {
         "model": best,
@@ -187,7 +193,7 @@ def train(
         "paper_reference": {"rf1_accuracy_on_tidy": 0.76, "rf1_macro_f1_on_tidy": 0.74,
                             "rf2_accuracy_on_tidy": 0.78, "rf2_macro_f1_on_tidy": 0.75},
     }
-    save(output_dir, run_id, bundle, metrics, importance, preds, log=log)
+    save(output_dir, run_id, bundle, metrics, importance, preds, log=log, fetch_geo=fetch_geo)
     return metrics
 
 
@@ -227,9 +233,16 @@ def _figures(run_dir: Path, metrics: dict, importance: pd.DataFrame):
     plt.close(fig)
 
 
-def save(output_dir: Path, run_id: str, bundle: dict, metrics: dict, importance: pd.DataFrame, preds: pd.DataFrame, log=print):
+def save(output_dir: Path, run_id: str, bundle: dict, metrics: dict, importance: pd.DataFrame, preds: pd.DataFrame,
+         log=print, fetch_geo: bool = True):
     run_dir = output_dir / "runs" / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
+    if fetch_geo and G.fetch(run_dir / "geo", log=log) and "sector_id" in preds:
+        gd = G.GeoData(run_dir / "geo")
+        sectors = {G.region_id(s) for s in preds["sector_id"].dropna().unique()}
+        st = set(gd.stations["code"])
+        log(f"Map coverage: {len(sectors & set(gd.region_ids))}/{len(sectors)} sectors match a warning region; "
+            f"{len(set(preds[bundle['schema']['station']].unique()) & st)}/{preds[bundle['schema']['station']].nunique()} stations have coordinates")
     joblib.dump(bundle, run_dir / "model.joblib", compress=3)
     (run_dir / "metrics.json").write_text(json.dumps(metrics, indent=2, default=str))
     importance.to_csv(run_dir / "feature_importance.csv", index=False)

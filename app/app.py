@@ -34,6 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from avalanche import data as D  # noqa: E402
+from avalanche import geo as G  # noqa: E402
 from avalanche import model as M  # noqa: E402
 
 LEVEL_NAMES = {1: "Low", 2: "Moderate", 3: "Considerable", 4: "High / Very high"}
@@ -55,7 +56,7 @@ def load_or_train():
     model_dir = M.find_model_dir()
     if model_dir is not None:
         bundle, metrics, preds = M.load_artifacts(model_dir)
-        return bundle, metrics, preds, f"Trained by the Renku job, loaded from `{model_dir}` (run {metrics['run_id']})."
+        return bundle, metrics, preds, f"Trained by the Renku job, loaded from `{model_dir}` (run {metrics['run_id']}).", model_dir
     print("No trained model found; training a compact model at startup.", flush=True)
     out = Path(os.environ.get("APP_CACHE_DIR", "/tmp/avalanche-model"))
     kwargs = dict(output_dir=out, models=["gradient_boosting"], max_rows=int(os.environ.get("APP_MAX_ROWS", 150_000)))
@@ -70,13 +71,19 @@ def load_or_train():
         M.train(**kwargs, df=df, schema=schema, log=lambda m: print(m, flush=True))
         note = "⚠️ Dataset not mounted: showing a model trained on SYNTHETIC data."
     bundle, metrics, preds = M.load_artifacts(out / "latest")
-    return bundle, metrics, preds, note
+    return bundle, metrics, preds, note, out / "latest"
 
 
-def _install(bundle, metrics, preds, note):
+def _install(bundle, metrics, preds, note, model_dir=None):
     """Make a model the active one. Module-level names are read by all handlers, so swapping them reloads the app."""
-    global BUNDLE, METRICS, PREDS, MODEL_NOTE, MODEL, FEATURES, MEDIANS, RANGES, CLASSES, IMPORTANCE, SCHEMA, STATION, DATE
+    global BUNDLE, METRICS, PREDS, MODEL_NOTE, MODEL, FEATURES, MEDIANS, RANGES, CLASSES, IMPORTANCE, SCHEMA, STATION, DATE, GEO
     BUNDLE, METRICS, PREDS, MODEL_NOTE = bundle, metrics, preds, note
+    GEO = G.find(Path(model_dir) / "geo" if model_dir else None)
+    if GEO is None and preds is not None and "sector_id" in preds:
+        # Older runs carry no geodata: try to download it now.
+        cache = Path(os.environ.get("APP_CACHE_DIR", "/tmp/avalanche-model")) / "geo"
+        GEO = G.find(cache) or (G.GeoData(cache) if G.fetch(cache) else None)
+    print(f"Map: {'available' if GEO is not None and preds is not None and 'sector_id' in preds else 'unavailable'}", flush=True)
     MODEL = bundle["model"]
     FEATURES, MEDIANS, RANGES, CLASSES = bundle["features"], bundle["medians"], bundle["ranges"], bundle["classes"]
     IMPORTANCE = pd.DataFrame(metrics["importance"])
@@ -99,7 +106,7 @@ def reload_if_newer() -> str:
         bundle, metrics, preds = M.load_artifacts(model_dir)
     except Exception as e:  # a run may be half-written while the job copies it
         return f"Could not load {model_dir}: {e}"
-    _install(bundle, metrics, preds, f"Trained by the Renku job, loaded from `{model_dir}` (run {run_id}).")
+    _install(bundle, metrics, preds, f"Trained by the Renku job, loaded from `{model_dir}` (run {run_id}).", model_dir)
     return f"Loaded run {run_id} from {model_dir}. Reload the page to refresh the charts."
 
 
@@ -235,6 +242,98 @@ def day_overview(day: str):
     return fig
 
 
+# ----------------------------------------------------------------------------- danger map
+MAP_LAYERS = ["Model prediction", "Avalanche bulletin", "Difference (model − bulletin)"]
+_DISCRETE = [[0, LEVEL_COLORS[1]], [0.25, LEVEL_COLORS[1]], [0.25, LEVEL_COLORS[2]], [0.5, LEVEL_COLORS[2]],
+             [0.5, LEVEL_COLORS[3]], [0.75, LEVEL_COLORS[3]], [0.75, LEVEL_COLORS[4]], [1, LEVEL_COLORS[4]]]
+_DIFF = [[0, "#2166ac"], [0.5, "#f7f7f7"], [1, "#b2182b"]]
+
+
+def map_available() -> bool:
+    return GEO is not None and PREDS is not None and "sector_id" in PREDS and DATE in PREDS
+
+
+def _fmt(v, unit="", nd=0):
+    return "–" if v is None or (isinstance(v, float) and np.isnan(v)) else f"{v:.{nd}f}{unit}"
+
+
+def danger_map(day: str, layer: str, show_stations: bool = True):
+    if not map_available():
+        return go.Figure(), "The map needs a training run with geodata (re-run the training job with internet access)."
+    if not day:
+        return go.Figure(), ""
+    d = PREDS[PREDS[DATE].dt.strftime("%Y-%m-%d") == day]
+    model_r = G.regional_levels(d, GEO, "predicted")
+    bull_r = G.regional_levels(d, GEO, "actual")
+    fig = go.Figure()
+    if layer.startswith("Difference"):
+        r = model_r.merge(bull_r[["region", "level"]], on="region", suffixes=("", "_bulletin"))
+        r["diff"] = r["level"] - r["level_bulletin"]
+        fig.add_trace(go.Choroplethmap(
+            geojson=GEO.regions, locations=r["region"], featureidkey="properties.id", z=r["diff"], zmin=-2, zmax=2,
+            colorscale=_DIFF, marker_opacity=0.7, marker_line_width=0.6, marker_line_color="white",
+            customdata=np.stack([r["name"], r["level"], r["level_bulletin"]], axis=1),
+            hovertemplate="<b>%{customdata[0]}</b><br>model %{customdata[1]} · bulletin %{customdata[2]}<extra></extra>",
+            colorbar=dict(title="model − bulletin", tickvals=[-2, -1, 0, 1, 2], len=0.6),
+        ))
+    else:
+        r = model_r if layer.startswith("Model") else bull_r
+        other = (bull_r if layer.startswith("Model") else model_r).set_index("region")["level"]
+        for filled in (False, True):
+            sub = r[r["filled"] == filled]
+            if sub.empty:
+                continue
+            fig.add_trace(go.Choroplethmap(
+                geojson=GEO.regions, locations=sub["region"], featureidkey="properties.id", z=sub["level"],
+                zmin=0.5, zmax=4.5, colorscale=_DISCRETE, marker_opacity=0.35 if filled else 0.72,
+                marker_line_width=0.6, marker_line_color="white", showscale=not filled,
+                customdata=np.stack([sub["name"], sub["stations"], sub["region"].map(other).fillna(0).astype(int),
+                                     ["nearest region" if filled else "" for _ in range(len(sub))]], axis=1),
+                hovertemplate=("<b>%{customdata[0]}</b><br>level %{z} " + ("(filled from %{customdata[3]})" if filled else "from %{customdata[1]} station(s)")
+                               + "<br>" + ("bulletin" if layer.startswith("Model") else "model") + ": %{customdata[2]}<extra></extra>"),
+                colorbar=dict(title="Danger level", tickvals=[1, 2, 3, 4], ticktext=["1 Low", "2 Moderate", "3 Considerable", "4+ High"], len=0.6),
+                name="filled" if filled else "rated",
+            ))
+    if show_stations and STATION:
+        st = d.merge(GEO.stations.rename(columns={"code": STATION}), on=STATION, how="inner")
+        if len(st):
+            new3 = st["HN72_24"].fillna(0).clip(lower=0) if "HN72_24" in st else pd.Series(0, index=st.index)
+            size = 7 + 2.2 * np.sqrt(new3.to_numpy())
+            lvl = st["predicted"] if not layer.startswith("Avalanche") else st["actual"]
+            text = [
+                f"<b>{r.get('label', r[STATION])}</b> ({r[STATION]}, {_fmt(r.get('elevation', r.get('elevation_station')), ' m')})<br>"
+                f"model <b>{int(r['predicted'])}</b> · bulletin <b>{int(r['actual'])}</b> · P(≥3) {(r.get('p3', 0) + r.get('p4', 0)):.0%}<br>"
+                f"new snow 24 h / 3 d / 7 d: {_fmt(r.get('HN24'), ' cm')} / {_fmt(r.get('HN72_24'), ' cm')} / {_fmt(r.get('HN24_7d'), ' cm')}<br>"
+                f"snow depth {_fmt(r.get('HS_mod'), ' cm')} · wind {_fmt(r.get('VW'), ' m/s', 1)} · air {_fmt(r.get('TA'), ' °C', 1)}"
+                for _, r in st.iterrows()
+            ]
+            fig.add_trace(go.Scattermap(lat=st["lat"], lon=st["lon"], mode="markers", hoverinfo="skip", showlegend=False,
+                                        marker=dict(size=size + 3, opacity=0.9, color="#333")))
+            fig.add_trace(go.Scattermap(lat=st["lat"], lon=st["lon"], mode="markers", text=text, hoverinfo="text", showlegend=False,
+                                        marker=dict(size=size, opacity=1, color=[LEVEL_COLORS[int(v)] for v in lvl])))
+    fig.update_layout(
+        map=dict(style=os.environ.get("MAP_STYLE", "carto-positron"), center=dict(lat=46.72, lon=8.25), zoom=6.6),
+        margin=dict(t=0, l=0, r=0, b=0), height=640, uirevision="ch-map", showlegend=False,
+    )
+    rated = model_r[~model_r["filled"]].merge(bull_r[~bull_r["filled"]][["region", "level"]], on="region", suffixes=("_m", "_b"))
+    agree = (rated["level_m"] == rated["level_b"]).mean() if len(rated) else float("nan")
+    within = ((rated["level_m"] - rated["level_b"]).abs() <= 1).mean() if len(rated) else float("nan")
+    top = model_r.sort_values("level", ascending=False)
+    hi = top[top["level"] == top["level"].max()]["name"].tolist() if len(top) else []
+    summary = (f"**{pd.Timestamp(day):%A %d %B %Y}** · {len(d)} stations · {len(rated)} rated regions — "
+               f"the model matches the bulletin in **{agree:.0%}** of regions (within one level in **{within:.0%}**). "
+               f"Highest predicted level **{int(top['level'].max()) if len(top) else '–'}** in: {', '.join(hi[:8])}{' …' if len(hi) > 8 else ''}.")
+    return fig, summary
+
+
+def step_day(day: str, delta: int):
+    days_ = MAP_DAYS
+    if not days_:
+        return day
+    i = days_.index(day) if day in days_ else 0
+    return days_[max(0, min(len(days_) - 1, i + delta))]
+
+
 # ----------------------------------------------------------------------------- what-if predictor
 def predict(*values):
     """Predict the dry-snow avalanche danger level (1-4) from the most important weather and snowpack features.
@@ -346,16 +445,38 @@ def get_model_info() -> dict:
 stations = sorted(PREDS[STATION].dropna().unique().tolist()) if PREDS is not None and STATION in PREDS else []
 days = sorted(PREDS[DATE].dt.strftime("%Y-%m-%d").unique().tolist()) if PREDS is not None and DATE in PREDS else []
 seasons = sorted(PREDS["season"].dropna().unique().tolist()) if PREDS is not None and "season" in PREDS else []
+MAP_DAYS = days
+MAP_DEFAULT_DAY = None
 default_day = default_station = None
 if days:
     # Open on the most dangerous day of the test winters, and the station with the most high-danger days.
     default_day = PREDS.groupby(PREDS[DATE].dt.strftime("%Y-%m-%d"))["actual"].mean().idxmax()
+    MAP_DEFAULT_DAY = default_day
 if stations:
     default_station = PREDS[PREDS["actual"] >= 3][STATION].value_counts().idxmax() if (PREDS["actual"] >= 3).any() else stations[0]
 
 with gr.Blocks(title="Avalanche danger level — Renku showcase") as demo:
     header_box = gr.Markdown(header_md())
     with gr.Tabs():
+        with gr.Tab("🗺️ Danger map"):
+            gr.Markdown("Danger level per SLF warning region for a day of the held-out winters, from the model or from the published bulletin. "
+                        "Circles are IMIS stations (size = new snow over 3 days); hover for measurements. Regions without a station take the level "
+                        "of the nearest rated region and are drawn paler. Research demo, **not an avalanche forecast**: check [the SLF bulletin](https://www.slf.ch) / White Risk.")
+            with gr.Row():
+                prev_btn = gr.Button("◀ previous day", size="sm", scale=1)
+                map_day = gr.Dropdown(MAP_DAYS, value=MAP_DEFAULT_DAY, label="Day", scale=3)
+                next_btn = gr.Button("next day ▶", size="sm", scale=1)
+                map_layer = gr.Radio(MAP_LAYERS, value=MAP_LAYERS[0], label="Show", scale=5)
+                map_st = gr.Checkbox(True, label="Stations", scale=1)
+            map_md = gr.Markdown()
+            map_plot = gr.Plot()
+            map_inputs = [map_day, map_layer, map_st]
+            for comp in map_inputs:
+                comp.change(danger_map, map_inputs, [map_plot, map_md], api_visibility="private")
+            prev_btn.click(lambda d: step_day(d, -1), map_day, map_day, api_visibility="private")
+            next_btn.click(lambda d: step_day(d, 1), map_day, map_day, api_visibility="private")
+            demo.load(danger_map, map_inputs, [map_plot, map_md], api_visibility="private")
+            gr.Markdown(f"<small>{G.ATTRIBUTION} · Map tiles © CARTO, © OpenStreetMap contributors</small>")
         with gr.Tab("📊 Model results"):
             with gr.Row():
                 p_models, p_cm = gr.Plot(), gr.Plot()

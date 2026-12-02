@@ -219,7 +219,7 @@ def make_synthetic(n_stations: int = 40, seasons: range = range(1997, 2020), see
             dl = np.digitize(score, [-0.2, 1.2, 2.6, 4.0]) + 1
             for i, d in enumerate(days):
                 rows.append(
-                    dict(datum=d.date().isoformat(), station_code=f"ST{st:02d}", dangerLevel=int(min(dl[i], 5)),
+                    dict(datum=d.date().isoformat(), station_code=f"ST{st:02d}", sector_id=1000 + st // 2, dangerLevel=int(min(dl[i], 5)),
                          HS_mod=hs[i], HN24=hn24[i], HN72_24=hn72[i], VW=wind[i], TA=ta[i], Sk38_pwl=sk38[i],
                          elevation_station=2000 + 20 * st)
                 )

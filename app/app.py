@@ -14,8 +14,11 @@ from the mounted dataset at startup, so the app always works.
 
 from __future__ import annotations
 
+import json
 import os
 import sys
+import threading
+import time
 from pathlib import Path
 
 import gradio as gr
@@ -38,9 +41,17 @@ LEVEL_COLORS = {1: "#9ccc65", 2: "#fdd835", 3: "#fb8c00", 4: "#e53935"}
 
 
 # ----------------------------------------------------------------------------- model loading
-def load_or_train():
+def log_mounts():
     print(f"cwd={os.getcwd()} " + " ".join(f"{k}={v}" for k, v in sorted(os.environ.items()) if k.startswith(("RENKU_", "MODEL_DIR", "DATA_DIR"))), flush=True)
-    print("search roots:", [str(r) for r in D._search_roots()], flush=True)
+    for root in D._search_roots():
+        try:
+            print(f"{root}: {sorted(p.name for p in root.iterdir())[:30]}", flush=True)
+        except OSError as e:
+            print(f"{root}: {e}", flush=True)
+
+
+def load_or_train():
+    log_mounts()
     model_dir = M.find_model_dir()
     if model_dir is not None:
         bundle, metrics, preds = M.load_artifacts(model_dir)
@@ -62,18 +73,51 @@ def load_or_train():
     return bundle, metrics, preds, note
 
 
-BUNDLE, METRICS, PREDS, MODEL_NOTE = load_or_train()
-MODEL = BUNDLE["model"]
-FEATURES: list[str] = BUNDLE["features"]
-MEDIANS: dict = BUNDLE["medians"]
-RANGES: dict = BUNDLE["ranges"]
-CLASSES: list[int] = BUNDLE["classes"]
-IMPORTANCE = pd.DataFrame(METRICS["importance"])
+def _install(bundle, metrics, preds, note):
+    """Make a model the active one. Module-level names are read by all handlers, so swapping them reloads the app."""
+    global BUNDLE, METRICS, PREDS, MODEL_NOTE, MODEL, FEATURES, MEDIANS, RANGES, CLASSES, IMPORTANCE, SCHEMA, STATION, DATE
+    BUNDLE, METRICS, PREDS, MODEL_NOTE = bundle, metrics, preds, note
+    MODEL = bundle["model"]
+    FEATURES, MEDIANS, RANGES, CLASSES = bundle["features"], bundle["medians"], bundle["ranges"], bundle["classes"]
+    IMPORTANCE = pd.DataFrame(metrics["importance"])
+    SCHEMA = bundle["schema"]
+    STATION, DATE = SCHEMA.get("station"), SCHEMA.get("date")
+    if PREDS is not None and DATE and DATE in PREDS:
+        PREDS[DATE] = pd.to_datetime(PREDS[DATE])
+    print(f"Active model: {metrics['best_model']} run {metrics['run_id']}", flush=True)
+
+
+def reload_if_newer() -> str:
+    """Load the newest job output if it differs from the active model (e.g. after a new training run)."""
+    model_dir = M.find_model_dir()
+    if model_dir is None:
+        return f"No job output found; keeping run {METRICS['run_id']}."
+    try:
+        run_id = json.loads((model_dir / "metrics.json").read_text())["run_id"]
+        if run_id == METRICS["run_id"]:
+            return f"Already serving the newest run ({run_id})."
+        bundle, metrics, preds = M.load_artifacts(model_dir)
+    except Exception as e:  # a run may be half-written while the job copies it
+        return f"Could not load {model_dir}: {e}"
+    _install(bundle, metrics, preds, f"Trained by the Renku job, loaded from `{model_dir}` (run {run_id}).")
+    return f"Loaded run {run_id} from {model_dir}. Reload the page to refresh the charts."
+
+
+def _watch(interval: int = int(os.environ.get("RELOAD_INTERVAL", 300))):
+    while True:
+        time.sleep(interval)
+        try:
+            msg = reload_if_newer()
+            if msg.startswith("Loaded"):
+                print(msg, flush=True)
+        except Exception as e:
+            print(f"reload check failed: {e}", flush=True)
+
+
+_install(*load_or_train())
+# Slider inputs are fixed when the page is built; they keep the feature names of the first model.
 TOP = [f for f in IMPORTANCE["feature"].head(8) if f in FEATURES]
-SCHEMA = BUNDLE["schema"]
-STATION, DATE = SCHEMA.get("station"), SCHEMA.get("date")
-if PREDS is not None and DATE and DATE in PREDS:
-    PREDS[DATE] = pd.to_datetime(PREDS[DATE])
+threading.Thread(target=_watch, daemon=True).start()
 
 
 def predict_rows(rows: list[dict]) -> list[dict]:
@@ -208,9 +252,10 @@ def predict(*values):
 
 
 # ----------------------------------------------------------------------------- UI
-best = METRICS["models"][METRICS["best_model"]]
-ds = METRICS["dataset"]
-header = f"""
+def header_md() -> str:
+    best = METRICS["models"][METRICS["best_model"]]
+    ds = METRICS["dataset"]
+    return f"""
 # 🏔️ Avalanche danger level forecasting
 Predicting the Swiss avalanche bulletin's **dry-snow danger level** from automated weather station
 measurements and SNOWPACK simulations at {ds.get('rows', 0):,} station-days.
@@ -223,6 +268,81 @@ Data: SLF / EnviDat, [doi:{D.DOI}]({D.DOI_URL}) · Built and served with [Renku]
 <small>{MODEL_NOTE}</small>
 """
 
+
+def dashboard():
+    return header_md(), fig_models(), fig_confusion(METRICS["best_model"]), fig_importance(), fig_by_season(), fig_class_balance()
+
+
+# ----------------------------------------------------------------------------- tools for API / MCP clients
+NAMED_INPUTS = {  # tool argument -> dataset column
+    "new_snow_24h_cm": "HN24",
+    "new_snow_3d_cm": "HN72_24",
+    "new_snow_7d_cm": "HN24_7d",
+    "snow_depth_cm": "HS_mod",
+    "wind_speed_ms": "VW",
+    "air_temperature_c": "TA",
+    "relative_humidity_pct": "RH",
+    "skier_penetration_depth_cm": "Pen_depth",
+}
+
+
+def predict_danger_level(
+    new_snow_24h_cm: float | None = None,
+    new_snow_3d_cm: float | None = None,
+    new_snow_7d_cm: float | None = None,
+    snow_depth_cm: float | None = None,
+    wind_speed_ms: float | None = None,
+    air_temperature_c: float | None = None,
+    relative_humidity_pct: float | None = None,
+    skier_penetration_depth_cm: float | None = None,
+) -> dict:
+    """Predict the Swiss dry-snow avalanche danger level (1 Low, 2 Moderate, 3 Considerable, 4 High/Very high) at an automated weather station.
+
+    The model was trained on 20+ winters of IMIS weather-station data and SNOWPACK simulations labelled with the
+    Swiss avalanche bulletin (SLF, EnviDat doi:10.16904/envidat.330). Leave out anything you don't know; missing
+    inputs are set to their typical (median) winter value. This is a research demo, not an avalanche forecast:
+    always check the official bulletin at https://www.slf.ch before going into avalanche terrain.
+
+    Args:
+        new_snow_24h_cm: New snow in the last 24 hours, in cm.
+        new_snow_3d_cm: New snow in the last 3 days, in cm.
+        new_snow_7d_cm: New snow in the last 7 days, in cm.
+        snow_depth_cm: Total snow depth, in cm.
+        wind_speed_ms: Mean wind speed, in m/s.
+        air_temperature_c: Mean air temperature, in °C.
+        relative_humidity_pct: Mean relative humidity, in %.
+        skier_penetration_depth_cm: Depth a skier sinks into the snowpack, in cm.
+
+    Returns:
+        The predicted danger level, its name, the probability of each level, and which inputs were used.
+    """
+    given = dict(new_snow_24h_cm=new_snow_24h_cm, new_snow_3d_cm=new_snow_3d_cm, new_snow_7d_cm=new_snow_7d_cm,
+                 snow_depth_cm=snow_depth_cm, wind_speed_ms=wind_speed_ms, air_temperature_c=air_temperature_c,
+                 relative_humidity_pct=relative_humidity_pct, skier_penetration_depth_cm=skier_penetration_depth_cm)
+    row = {NAMED_INPUTS[k]: float(v) for k, v in given.items() if v is not None and NAMED_INPUTS[k] in FEATURES}
+    result = predict_rows([row])[0]
+    result["inputs_used"] = {k: v for k, v in given.items() if v is not None and NAMED_INPUTS[k] in FEATURES}
+    result["model_run"] = METRICS["run_id"]
+    return result
+
+
+def get_model_info() -> dict:
+    """Describe the avalanche danger model: data source, held-out test performance, the most important features and typical input values.
+
+    Returns:
+        Model name, training run, dataset citation, test accuracy / macro-F1, top features and median input values.
+    """
+    best = METRICS["models"][METRICS["best_model"]]
+    return {
+        "model": METRICS["best_model"], "run_id": METRICS["run_id"], "dataset": METRICS["dataset"]["citation"] if "citation" in METRICS["dataset"] else D.CITATION,
+        "test_seasons": METRICS["dataset"].get("test_seasons"),
+        "test_accuracy": round(best["test"]["accuracy"], 3), "test_macro_f1": round(best["test"]["macro_f1"], 3),
+        "accuracy_within_one_level": round(best["test"]["within_one_level"], 3),
+        "top_features": [{"feature": r["feature"], "description": D.FEATURE_LABELS.get(r["feature"], ""), "importance": round(r["importance"], 4)}
+                         for r in METRICS["importance"][:10]],
+        "typical_inputs": {k: round(float(MEDIANS[c]), 2) for k, c in NAMED_INPUTS.items() if c in MEDIANS},
+    }
+
 stations = sorted(PREDS[STATION].dropna().unique().tolist()) if PREDS is not None and STATION in PREDS else []
 days = sorted(PREDS[DATE].dt.strftime("%Y-%m-%d").unique().tolist()) if PREDS is not None and DATE in PREDS else []
 seasons = sorted(PREDS["season"].dropna().unique().tolist()) if PREDS is not None and "season" in PREDS else []
@@ -234,17 +354,21 @@ if stations:
     default_station = PREDS[PREDS["actual"] >= 3][STATION].value_counts().idxmax() if (PREDS["actual"] >= 3).any() else stations[0]
 
 with gr.Blocks(title="Avalanche danger level — Renku showcase") as demo:
-    gr.Markdown(header)
+    header_box = gr.Markdown(header_md())
     with gr.Tabs():
         with gr.Tab("📊 Model results"):
             with gr.Row():
-                gr.Plot(fig_models())
-                gr.Plot(fig_confusion(METRICS["best_model"]))
+                p_models, p_cm = gr.Plot(), gr.Plot()
             with gr.Row():
-                gr.Plot(fig_importance())
+                p_imp = gr.Plot()
                 with gr.Column():
-                    gr.Plot(fig_by_season())
-                    gr.Plot(fig_class_balance())
+                    p_season, p_balance = gr.Plot(), gr.Plot()
+            with gr.Row():
+                reload_btn = gr.Button("Check for a newer training run", size="sm")
+                reload_msg = gr.Markdown()
+            dash_outputs = [header_box, p_models, p_cm, p_imp, p_season, p_balance]
+            demo.load(dashboard, None, dash_outputs, api_visibility="private")
+            reload_btn.click(reload_if_newer, None, reload_msg, api_visibility="private").then(dashboard, None, dash_outputs, api_visibility="private")
         with gr.Tab("🗓️ Explore held-out winters"):
             gr.Markdown("Pick a weather station to compare the model with the published bulletin day by day, or pick a day to see the whole network.")
             with gr.Row():
@@ -276,35 +400,43 @@ with gr.Blocks(title="Avalanche danger level — Renku showcase") as demo:
                 with gr.Column():
                     out_label = gr.HTML()
                     out_plot = gr.Plot()
-            btn.click(predict, sliders, [out_label, out_plot], api_name="predict")
+            btn.click(predict, sliders, [out_label, out_plot], api_visibility="private")
             for s in sliders:
                 s.release(predict, sliders, [out_label, out_plot], api_visibility="private")
             demo.load(predict, sliders, [out_label, out_plot], api_visibility="private")
-        with gr.Tab("🔌 API"):
+        with gr.Tab("🔌 API & MCP"):
+            app_url = os.environ.get("APP_URL", "<this app's URL>").rstrip("/")
             example = {f: round(float(MEDIANS[f]), 2) for f in TOP[:4]}
             gr.Markdown(f"""
-### REST API
-* `GET /api/health`, `GET /api/model` (features, medians, metrics)
-* `POST /api/predict` with `{{"instances": [{{feature: value, ...}}, ...]}}` — missing features default to the training median.
-* Interactive OpenAPI docs at [`/docs`](/docs).
+### MCP (for AI assistants)
+This app is also an MCP server. Its streamable-HTTP endpoint is **`{app_url}/gradio_api/mcp/`**, and it offers two tools:
+`predict_danger_level` (named inputs such as `new_snow_3d_cm`, `wind_speed_ms`) and `get_model_info`.
 
 ```bash
-curl -s -X POST "$APP_URL/api/predict" -H 'Content-Type: application/json' \\
-     -d '{{"instances": [{__import__('json').dumps(example)}]}}'
+claude mcp add --transport http avalanche {app_url}/gradio_api/mcp/
+```
+
+### REST API
+* `GET /api/health`, `GET /api/model`, `POST /api/reload` (pick up a newer training run)
+* `POST /api/predict` with `{{"instances": [{{feature: value, ...}}, ...]}}`. Missing features default to the training median. Interactive OpenAPI docs are at [`/docs`](/docs).
+
+```bash
+curl -s -X POST "{app_url}/api/predict" -H 'Content-Type: application/json' \\
+     -d '{{"instances": [{json.dumps(example)}]}}'
 ```
 
 ### Python (gradio_client)
 ```python
 from gradio_client import Client
-client = Client("$APP_URL")
-client.predict({', '.join(str(round(float(MEDIANS[f]), 2)) for f in TOP)}, api_name="/predict")
+client = Client("{app_url}")
+client.predict(new_snow_3d_cm=60, wind_speed_ms=8, api_name="/predict_danger_level")
 ```
-
-### MCP
-The predictor is also exposed as a tool via the Model Context Protocol at `$APP_URL/gradio_api/mcp/`, so AI assistants can query it.
 
 **All model features:** {', '.join(f'`{f}`' for f in FEATURES)}
 """)
+    # Plain functions exposed as API endpoints and, through Gradio's MCP server, as tools.
+    gr.api(predict_danger_level, api_name="predict_danger_level")
+    gr.api(get_model_info, api_name="get_model_info")
 
 
 # ----------------------------------------------------------------------------- REST API
@@ -323,6 +455,7 @@ def health():
 
 @api.get("/api/model")
 def model_info():
+    best = METRICS["models"][METRICS["best_model"]]
     return {
         "model": METRICS["best_model"], "run_id": METRICS["run_id"], "note": MODEL_NOTE,
         "classes": {c: LEVEL_NAMES[c] for c in CLASSES}, "features": FEATURES, "top_features": TOP,
@@ -331,8 +464,14 @@ def model_info():
     }
 
 
+@api.post("/api/reload")
+def api_reload():
+    return {"message": reload_if_newer(), "run_id": METRICS["run_id"]}
+
+
 @api.post("/api/predict")
 def api_predict(req: PredictRequest):
+    best = METRICS["models"][METRICS["best_model"]]
     if not req.instances:
         raise HTTPException(400, "instances must not be empty")
     unknown = sorted({k for r in req.instances for k in r} - set(FEATURES))

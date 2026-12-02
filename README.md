@@ -79,10 +79,12 @@ The app serves:
 * `/`: dashboard with model results, a day-by-day explorer of the held-out winters, and a what-if predictor
 * `/api/predict`, `/api/model`, `/api/health`: REST API (OpenAPI docs at `/docs`)
 * `/gradio_api/...`: Gradio API, usable with `gradio_client`
-* `/gradio_api/mcp/`: MCP server, so AI assistants can call the predictor as a tool
+* `/gradio_api/mcp/`: MCP server with two tools, `predict_danger_level` (named inputs such as
+  `new_snow_3d_cm` and `wind_speed_ms`) and `get_model_info`. Add it to an MCP client, e.g.
+  `claude mcp add --transport http avalanche https://avalanche-danger-showcase-m2syd9hw.renkulab.app/gradio_api/mcp/`
 
-The app loads the model from `MODEL_DIR` when it starts. Restart the app after a training run to
-pick up the newest model. If no trained model is found, it trains a compact gradient-boosting model
+The app loads the model from `MODEL_DIR` when it starts, then checks every 5 minutes for a newer run
+(`RELOAD_INTERVAL`). You can also trigger the check with the button on the results tab or with `POST /api/reload`. If no trained model is found, it trains a compact gradient-boosting model
 at startup, so it always works.
 
 ```bash

@@ -31,7 +31,7 @@ src/avalanche/data.py    find the mounted data, detect the columns, load and cle
 src/avalanche/model.py   train, evaluate and save the models
 src/train.py             command-line entry point, used by the training job
 app/app.py               Gradio dashboard + FastAPI REST API + MCP server
-notebooks/               01 data tour · 02 snow, weather and danger · 03 model playground
+notebooks/               01 data tour · 02 snow, weather and danger · 03 model playground · 04 danger map
 Procfile                 processes of the built image: `web` (the app) and `train` (the job)
 requirements.txt         dependencies, installed when Renku builds the image
 ```

@@ -49,6 +49,26 @@ def log_mounts():
             print(f"{root}: {sorted(p.name for p in root.iterdir())[:30]}", flush=True)
         except OSError as e:
             print(f"{root}: {e}", flush=True)
+    log_model_dir()
+
+
+def log_model_dir():
+    """Walk MODEL_DIR below each search root and log what is visible at every level (mount debugging)."""
+    md = os.environ.get("MODEL_DIR")
+    if not md:
+        return
+    for root in ([Path("/")] if Path(md).is_absolute() else D._search_roots()):
+        path = root
+        for part in Path(md).parts:
+            path = path / part
+            if not path.exists():
+                break
+            try:
+                entries = sorted(p.name for p in path.iterdir())
+                print(f"[MODEL_DIR] {path}: {len(entries)} entries {entries[:12]}", flush=True)
+            except OSError as e:
+                print(f"[MODEL_DIR] {path}: {e!r}", flush=True)
+                break
 
 
 def load_or_train():
@@ -111,12 +131,17 @@ def reload_if_newer() -> str:
 
 
 def _watch(interval: int = int(os.environ.get("RELOAD_INTERVAL", 300))):
+    checks = 0
     while True:
         time.sleep(interval)
+        checks += 1
         try:
             msg = reload_if_newer()
-            if msg.startswith("Loaded"):
+            if msg.startswith("Loaded") or msg.startswith("Could not"):
                 print(msg, flush=True)
+            elif msg.startswith("No job output") and checks % 12 == 1:  # about hourly
+                print(msg, flush=True)
+                log_model_dir()
         except Exception as e:
             print(f"reload check failed: {e}", flush=True)
 

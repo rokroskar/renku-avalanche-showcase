@@ -35,6 +35,11 @@ TARGET_CANDIDATES = ["dangerlevel", "danger_level", "dl", "danger", "forecast_da
 DATE_CANDIDATES = ["datum", "date", "day", "time", "datetime", "valid_date"]
 STATION_CANDIDATES = ["station_code", "station", "stn", "station_id", "imis", "code"]
 
+# Columns that are identifiers or come from the bulletin itself rather than from the weather station
+# or snowpack model: `elevation_th` is the bulletin's elevation threshold of the danger level,
+# `sector_id`/`warnreg` identify the warning region, `set` is the paper's train/test flag.
+LEAKY_OR_ID_COLUMNS = {"elevation_th", "sector_id", "warnreg", "set"}
+
 DANGER_LABELS = {1: "1 – Low", 2: "2 – Moderate", 3: "3 – Considerable", 4: "4 – High / 5 – Very high"}
 DANGER_COLORS = {1: "#ccff66", 2: "#ffff00", 3: "#ff9900", 4: "#ff0000"}
 
@@ -102,6 +107,9 @@ def detect_schema(df: pd.DataFrame) -> Schema:
         if c in (target, date, station):
             continue
         lc = c.lower()
+        if lc in LEAKY_OR_ID_COLUMNS:
+            excluded.append(c)
+            continue
         # Anything describing the label itself (other danger ratings, nowcasts, ...) would leak.
         leaky = any(k in lc for k in ("danger", "nowcast", "forecast", "rating", "label", "unnamed"))
         if leaky or not pd.api.types.is_numeric_dtype(df[c]):

@@ -1,0 +1,346 @@
+"""Avalanche danger level app: model results dashboard + prediction API.
+
+Serves on 0.0.0.0:$RENKU_SESSION_PORT (Renku apps) or :8000 locally.
+
+* /            Gradio UI (results, held-out winter explorer, what-if predictor)
+* /api/...     REST API (FastAPI): /api/health, /api/model, /api/predict, /docs for OpenAPI
+* /gradio_api  Gradio API, usable with `gradio_client`
+* /gradio_api/mcp/  MCP server exposing the predictor as a tool for AI assistants
+
+Model loading: MODEL_DIR (e.g. a writable data connector the training job wrote to), then
+the default output location. If no trained model is found the app trains a compact one
+from the mounted dataset at startup, so the app always works.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import gradio as gr
+import numpy as np
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+import uvicorn
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from avalanche import data as D  # noqa: E402
+from avalanche import model as M  # noqa: E402
+
+LEVEL_NAMES = {1: "Low", 2: "Moderate", 3: "Considerable", 4: "High / Very high"}
+LEVEL_COLORS = {1: "#9ccc65", 2: "#fdd835", 3: "#fb8c00", 4: "#e53935"}
+
+
+# ----------------------------------------------------------------------------- model loading
+def load_or_train():
+    model_dir = M.find_model_dir()
+    if model_dir is not None:
+        bundle, metrics, preds = M.load_artifacts(model_dir)
+        return bundle, metrics, preds, f"Trained by the Renku job, loaded from `{model_dir}` (run {metrics['run_id']})."
+    print("No trained model found; training a compact model at startup.", flush=True)
+    out = Path(os.environ.get("APP_CACHE_DIR", "/tmp/avalanche-model"))
+    kwargs = dict(output_dir=out, models=["gradient_boosting"], max_rows=int(os.environ.get("APP_MAX_ROWS", 150_000)))
+    note = "No job output found (set `MODEL_DIR`), so this compact model was trained when the app started."
+    try:
+        M.train(**kwargs, log=lambda m: print(m, flush=True))
+    except FileNotFoundError as e:
+        print(f"{e}\nFalling back to synthetic data.", flush=True)
+        tmp = Path("/tmp/synthetic_rf1.csv")
+        D.make_synthetic(n_stations=20).to_csv(tmp, index=False)
+        df, schema = D.load(tmp)
+        M.train(**kwargs, df=df, schema=schema, log=lambda m: print(m, flush=True))
+        note = "⚠️ Dataset not mounted: showing a model trained on SYNTHETIC data."
+    bundle, metrics, preds = M.load_artifacts(out / "latest")
+    return bundle, metrics, preds, note
+
+
+BUNDLE, METRICS, PREDS, MODEL_NOTE = load_or_train()
+MODEL = BUNDLE["model"]
+FEATURES: list[str] = BUNDLE["features"]
+MEDIANS: dict = BUNDLE["medians"]
+RANGES: dict = BUNDLE["ranges"]
+CLASSES: list[int] = BUNDLE["classes"]
+IMPORTANCE = pd.DataFrame(METRICS["importance"])
+TOP = [f for f in IMPORTANCE["feature"].head(8) if f in FEATURES]
+SCHEMA = BUNDLE["schema"]
+STATION, DATE = SCHEMA.get("station"), SCHEMA.get("date")
+if PREDS is not None and DATE and DATE in PREDS:
+    PREDS[DATE] = pd.to_datetime(PREDS[DATE])
+
+
+def predict_rows(rows: list[dict]) -> list[dict]:
+    X = pd.DataFrame([{f: r.get(f, MEDIANS.get(f)) for f in FEATURES} for r in rows], columns=FEATURES).astype(float)
+    proba = MODEL.predict_proba(X)
+    out = []
+    for p in proba:
+        lvl = int(CLASSES[int(np.argmax(p))])
+        out.append({"danger_level": lvl, "label": LEVEL_NAMES[lvl],
+                    "probabilities": {str(c): round(float(v), 4) for c, v in zip(CLASSES, p)}})
+    return out
+
+
+# ----------------------------------------------------------------------------- figures
+def fig_confusion(name: str):
+    cm = np.array(METRICS["models"][name]["test"]["confusion_matrix"], dtype=float)
+    cmn = cm / cm.sum(1, keepdims=True).clip(min=1)
+    labels = ["1", "2", "3", "4+"]
+    fig = px.imshow(cmn, x=labels, y=labels, color_continuous_scale="Blues", zmin=0, zmax=1, text_auto=".2f",
+                    labels=dict(x="Predicted", y="Bulletin (actual)", color="Share of row"))
+    fig.update_layout(title=f"Confusion matrix — {name.replace('_', ' ')}", height=420, margin=dict(t=50, l=10, r=10, b=10))
+    return fig
+
+
+def fig_models():
+    rows = []
+    for name, r in METRICS["models"].items():
+        for split_name in ("test", "test_tidy"):
+            if split_name in r:
+                rows += [{"model": name.replace("_", " "), "metric": m, "split": "all bulletin labels" if split_name == "test" else "quality-controlled labels", "value": r[split_name][m]}
+                         for m in ("accuracy", "macro_f1", "within_one_level")]
+    fig = px.bar(pd.DataFrame(rows), x="metric", y="value", color="model", barmode="group", facet_col="split",
+                 text_auto=".2f", range_y=[0, 1])
+    fig.for_each_annotation(lambda a: a.update(text=a.text.split("=")[-1]))
+    ref = METRICS.get("paper_reference", {}).get("rf1_accuracy_on_tidy")
+    if ref:
+        fig.add_hline(y=ref, line_dash="dot", annotation_text=f"paper RF #1 accuracy ({ref:.2f})", annotation_position="bottom right")
+    fig.update_layout(title="Held-out winters: model comparison", height=420, margin=dict(t=60, l=10, r=10, b=10))
+    return fig
+
+
+def fig_importance():
+    top = IMPORTANCE.head(15).iloc[::-1]
+    fig = go.Figure(go.Bar(x=top["importance"], y=top["feature"], orientation="h",
+                           error_x=dict(type="data", array=top["std"]), marker_color="#4c78a8"))
+    fig.update_layout(title="What drives the prediction? (permutation importance)", xaxis_title="drop in macro-F1 when shuffled",
+                      height=480, margin=dict(t=50, l=10, r=10, b=10))
+    return fig
+
+
+def fig_by_season():
+    rows = [{"model": n.replace("_", " "), "season": s, "accuracy": a}
+            for n, r in METRICS["models"].items() for s, a in r.get("accuracy_by_season", {}).items()]
+    if not rows:
+        return go.Figure()
+    fig = px.bar(pd.DataFrame(rows), x="season", y="accuracy", color="model", barmode="group", text_auto=".2f", range_y=[0, 1])
+    fig.update_layout(title="Accuracy per held-out winter", height=360, margin=dict(t=50, l=10, r=10, b=10))
+    return fig
+
+
+def fig_class_balance():
+    cc = METRICS["dataset"]["class_counts"]
+    df = pd.DataFrame({"level": [LEVEL_NAMES[int(k)] for k in cc], "rows": list(cc.values()), "k": [int(k) for k in cc]})
+    fig = px.bar(df, x="level", y="rows", color="level", color_discrete_map={LEVEL_NAMES[k]: c for k, c in LEVEL_COLORS.items()})
+    fig.update_layout(title="Danger levels in the dataset", showlegend=False, height=360, margin=dict(t=50, l=10, r=10, b=10))
+    return fig
+
+
+def _rgba(hex_color: str, alpha: float) -> str:
+    h = hex_color.lstrip("#")
+    return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{alpha})"
+
+
+def station_timeline(station: str, season: str | None = None):
+    if PREDS is None or not STATION or not station:
+        return go.Figure(), ""
+    d = PREDS[PREDS[STATION] == station]
+    if season and "season" in d:
+        d = d[d["season"] == season]
+    d = d.sort_values(DATE) if DATE else d
+    x = d[DATE] if DATE else np.arange(len(d))
+    fig = go.Figure()
+    # Model probabilities as a stacked band on the primary axis...
+    for c in CLASSES:
+        if f"p{c}" in d:
+            fig.add_trace(go.Scatter(x=x, y=d[f"p{c}"], stackgroup="p", name=f"P(level {c})", mode="none",
+                                     fillcolor=_rgba(LEVEL_COLORS[c], 0.45), hoverinfo="skip"))
+    # ...and the danger levels on an overlaid axis, drawn on top.
+    fig.add_trace(go.Scatter(x=x, y=d["actual"], mode="lines", line=dict(shape="hv", color="black", width=2.5), name="Bulletin", yaxis="y2"))
+    fig.add_trace(go.Scatter(x=x, y=d["predicted"], mode="markers", marker=dict(size=6, color="#1f4e79", symbol="circle-open"),
+                             name="Model", yaxis="y2"))
+    fig.update_layout(
+        title=f"Station {station}{' · winter ' + season if season else ''}: bulletin vs model", height=460,
+        margin=dict(t=50, l=10, r=10, b=10),
+        yaxis=dict(title="Model probability", range=[0, 1], side="right", showgrid=False),
+        yaxis2=dict(title="Danger level", range=[0.5, 4.5], tickvals=[1, 2, 3, 4], overlaying="y", side="left"),
+        legend=dict(orientation="h", y=-0.15),
+    )
+    if not len(d):
+        return fig, "No data for this selection."
+    acc = (d["actual"] == d["predicted"]).mean()
+    within = (abs(d["actual"] - d["predicted"]) <= 1).mean()
+    return fig, f"**{len(d)} days** at {station} — the model matches the bulletin on **{acc:.0%}** of days and is within one level on **{within:.0%}**."
+
+
+def day_overview(day: str):
+    if PREDS is None or not DATE or not day:
+        return go.Figure()
+    d = PREDS[PREDS[DATE].dt.strftime("%Y-%m-%d") == day]
+    long = pd.concat([d["actual"].value_counts().rename("Bulletin"), d["predicted"].value_counts().rename("Model")], axis=1).fillna(0)
+    long = long.reindex(CLASSES, fill_value=0).reset_index(names="level").melt(id_vars="level", var_name="source", value_name="stations")
+    fig = px.bar(long, x="level", y="stations", color="source", barmode="group")
+    fig.update_layout(title=f"{day}: danger levels across {len(d)} stations", height=360, xaxis=dict(tickvals=CLASSES),
+                      margin=dict(t=50, l=10, r=10, b=10))
+    return fig
+
+
+# ----------------------------------------------------------------------------- what-if predictor
+def predict(*values):
+    """Predict the dry-snow avalanche danger level (1-4) from the most important weather and snowpack features.
+
+    Features that are not given are set to their median in the training data.
+    """
+    r = predict_rows([dict(zip(TOP, values))])[0]
+    df = pd.DataFrame({"level": [f"{c} – {LEVEL_NAMES[c]}" for c in CLASSES], "probability": [r["probabilities"][str(c)] for c in CLASSES]})
+    fig = px.bar(df, x="level", y="probability", color="level", range_y=[0, 1],
+                 color_discrete_map={f"{c} – {LEVEL_NAMES[c]}": LEVEL_COLORS[c] for c in CLASSES})
+    fig.update_layout(showlegend=False, height=320, margin=dict(t=20, l=10, r=10, b=10))
+    color = LEVEL_COLORS[r["danger_level"]]
+    label = f"<div style='background:{color};padding:16px;border-radius:8px;text-align:center;font-size:1.6em;color:#111'><b>Danger level {r['danger_level']}</b> — {r['label']}</div>"
+    return label, fig
+
+
+# ----------------------------------------------------------------------------- UI
+best = METRICS["models"][METRICS["best_model"]]
+ds = METRICS["dataset"]
+header = f"""
+# 🏔️ Avalanche danger level forecasting
+Predicting the Swiss avalanche bulletin's **dry-snow danger level** from automated weather station
+measurements and SNOWPACK simulations at {ds.get('rows', 0):,} station-days.
+Data: SLF / EnviDat, [doi:{D.DOI}]({D.DOI_URL}) · Built and served with [Renku](https://renkulab.io).
+
+| Best model | Accuracy | Macro-F1 | Within ±1 level | Held-out winters |
+|---|---|---|---|---|
+| {METRICS['best_model'].replace('_', ' ')} | {best['test']['accuracy']:.1%} | {best['test']['macro_f1']:.2f} | {best['test']['within_one_level']:.1%} | {', '.join(ds.get('test_seasons', [])) or 'random 20%'} |
+
+<small>{MODEL_NOTE}</small>
+"""
+
+stations = sorted(PREDS[STATION].dropna().unique().tolist()) if PREDS is not None and STATION in PREDS else []
+days = sorted(PREDS[DATE].dt.strftime("%Y-%m-%d").unique().tolist()) if PREDS is not None and DATE in PREDS else []
+seasons = sorted(PREDS["season"].dropna().unique().tolist()) if PREDS is not None and "season" in PREDS else []
+default_day = default_station = None
+if days:
+    # Open on the most dangerous day of the test winters, and the station with the most high-danger days.
+    default_day = PREDS.groupby(PREDS[DATE].dt.strftime("%Y-%m-%d"))["actual"].mean().idxmax()
+if stations:
+    default_station = PREDS[PREDS["actual"] >= 3][STATION].value_counts().idxmax() if (PREDS["actual"] >= 3).any() else stations[0]
+
+with gr.Blocks(title="Avalanche danger level — Renku showcase") as demo:
+    gr.Markdown(header)
+    with gr.Tabs():
+        with gr.Tab("📊 Model results"):
+            with gr.Row():
+                gr.Plot(fig_models())
+                gr.Plot(fig_confusion(METRICS["best_model"]))
+            with gr.Row():
+                gr.Plot(fig_importance())
+                with gr.Column():
+                    gr.Plot(fig_by_season())
+                    gr.Plot(fig_class_balance())
+        with gr.Tab("🗓️ Explore held-out winters"):
+            gr.Markdown("Pick a weather station to compare the model with the published bulletin day by day, or pick a day to see the whole network.")
+            with gr.Row():
+                st_dd = gr.Dropdown(stations, value=default_station, label="Station")
+                season_dd = gr.Dropdown(seasons, value=seasons[-1] if seasons else None, label="Winter")
+                day_dd = gr.Dropdown(days, value=default_day, label="Day")
+            st_md = gr.Markdown()
+            st_plot = gr.Plot()
+            day_plot = gr.Plot()
+            for comp in (st_dd, season_dd):
+                comp.change(station_timeline, [st_dd, season_dd], [st_plot, st_md], api_visibility="private")
+            day_dd.change(day_overview, day_dd, day_plot, api_visibility="private")
+            demo.load(station_timeline, [st_dd, season_dd], [st_plot, st_md], api_visibility="private")
+            demo.load(day_overview, day_dd, day_plot, api_visibility="private")
+        with gr.Tab("🎛️ What-if predictor"):
+            gr.Markdown("Change the most influential inputs; everything else stays at its typical (median) value.")
+            with gr.Row():
+                with gr.Column():
+                    sliders = []
+                    for f in TOP:
+                        lo, hi = RANGES[f]
+                        if hi <= lo:
+                            hi = lo + 1
+                        step = float(f"{(hi - lo) / 100:.1g}")
+                        lo, hi = np.floor(lo / step) * step, np.ceil(hi / step) * step
+                        val = round(float(np.clip(MEDIANS[f], lo, hi)) / step) * step
+                        sliders.append(gr.Slider(round(lo, 6), round(hi, 6), value=round(val, 6), label=f, step=step))
+                    btn = gr.Button("Predict", variant="primary")
+                with gr.Column():
+                    out_label = gr.HTML()
+                    out_plot = gr.Plot()
+            btn.click(predict, sliders, [out_label, out_plot], api_name="predict")
+            for s in sliders:
+                s.release(predict, sliders, [out_label, out_plot], api_visibility="private")
+            demo.load(predict, sliders, [out_label, out_plot], api_visibility="private")
+        with gr.Tab("🔌 API"):
+            example = {f: round(float(MEDIANS[f]), 2) for f in TOP[:4]}
+            gr.Markdown(f"""
+### REST API
+* `GET /api/health`, `GET /api/model` (features, medians, metrics)
+* `POST /api/predict` with `{{"instances": [{{feature: value, ...}}, ...]}}` — missing features default to the training median.
+* Interactive OpenAPI docs at [`/docs`](/docs).
+
+```bash
+curl -s -X POST "$APP_URL/api/predict" -H 'Content-Type: application/json' \\
+     -d '{{"instances": [{__import__('json').dumps(example)}]}}'
+```
+
+### Python (gradio_client)
+```python
+from gradio_client import Client
+client = Client("$APP_URL")
+client.predict({', '.join(str(round(float(MEDIANS[f]), 2)) for f in TOP)}, api_name="/predict")
+```
+
+### MCP
+The predictor is also exposed as a tool via the Model Context Protocol at `$APP_URL/gradio_api/mcp/`, so AI assistants can query it.
+
+**All model features:** {', '.join(f'`{f}`' for f in FEATURES)}
+""")
+
+
+# ----------------------------------------------------------------------------- REST API
+api = FastAPI(title="Avalanche danger level API", version="1.0",
+              description=f"Predict the Swiss dry-snow avalanche danger level. Data: {D.CITATION}")
+
+
+class PredictRequest(BaseModel):
+    instances: list[dict[str, float | None]] = Field(..., description="Feature dicts; missing features use the training median.")
+
+
+@api.get("/api/health")
+def health():
+    return {"status": "ok", "model": METRICS["best_model"], "run_id": METRICS["run_id"]}
+
+
+@api.get("/api/model")
+def model_info():
+    return {
+        "model": METRICS["best_model"], "run_id": METRICS["run_id"], "note": MODEL_NOTE,
+        "classes": {c: LEVEL_NAMES[c] for c in CLASSES}, "features": FEATURES, "top_features": TOP,
+        "medians": MEDIANS, "dataset": METRICS["dataset"],
+        "test_metrics": {k: v for k, v in best["test"].items() if k != "report"},
+    }
+
+
+@api.post("/api/predict")
+def api_predict(req: PredictRequest):
+    if not req.instances:
+        raise HTTPException(400, "instances must not be empty")
+    unknown = sorted({k for r in req.instances for k in r} - set(FEATURES))
+    rows = [{k: (MEDIANS[k] if v is None else v) for k, v in r.items() if k in FEATURES} for r in req.instances]
+    return {"predictions": predict_rows(rows), "ignored_fields": unknown}
+
+
+app = gr.mount_gradio_app(api, demo, path="/", mcp_server=os.environ.get("ENABLE_MCP", "1") == "1",
+                          footer_links=["api", "gradio"])
+
+if __name__ == "__main__":
+    port = int(os.environ.get("RENKU_SESSION_PORT", os.environ.get("PORT", 8000)))
+    uvicorn.run(app, host="0.0.0.0", port=port, proxy_headers=True, forwarded_allow_ips="*")

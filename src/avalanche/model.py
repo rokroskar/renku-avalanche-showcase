@@ -248,11 +248,16 @@ def save(output_dir: Path, run_id: str, bundle: dict, metrics: dict, importance:
     importance.to_csv(run_dir / "feature_importance.csv", index=False)
     preds.to_csv(run_dir / "test_predictions.csv.gz", index=False)
     _figures(run_dir, metrics, importance)
-    # Mirror into latest/ (plain copies: symlinks are not reliable on cloud-storage mounts).
+    # Mirror into latest/ with plain copies (symlinks don't work on cloud-storage mounts). Files are
+    # overwritten in place, never deleted first: on an rclone mount a delete followed by an upload of the
+    # same name can race, and we lost model.joblib that way. metrics.json goes last, since readers use it
+    # to detect a new run.
     latest = output_dir / "latest"
-    if latest.exists():
-        shutil.rmtree(latest, ignore_errors=True)
-    shutil.copytree(run_dir, latest, dirs_exist_ok=True)
+    files = sorted((p for p in run_dir.rglob("*") if p.is_file()), key=lambda p: p.name == "metrics.json")
+    for src in files:
+        dst = latest / src.relative_to(run_dir)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dst)
     size = (run_dir / "model.joblib").stat().st_size / 1e6
     log(f"Saved run {run_id} to {run_dir} (model {size:.1f} MB) and {latest}")
     wait_for_upload(output_dir, log=log)

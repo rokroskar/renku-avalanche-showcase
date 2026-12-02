@@ -55,7 +55,7 @@ You can configure it with environment variables on the launcher:
 | `OUTPUT_DIR` | `$RENKU_WORKING_DIR/outputs` | Where the run is written: `runs/<run id>/` plus a copy in `latest/` |
 | `TEST_SEASONS` | `2018-19,2019-20` | Winters held out for testing |
 | `MODELS` | `random_forest,gradient_boosting` | Which models to train |
-| `N_TREES` | `200` | Trees in the random forest |
+| `N_TREES` | `150` | Trees in the random forest |
 | `MAX_ROWS` | (all) | Subsample for quick runs |
 | `DATA_DIR` | (auto-detect) | Where the dataset is mounted |
 

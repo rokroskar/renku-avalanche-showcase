@@ -31,7 +31,7 @@ def main(argv=None):
     p.add_argument("--test-seasons", default=os.environ.get("TEST_SEASONS", "2018-19,2019-20"),
                    help="comma-separated winters held out for testing")
     p.add_argument("--models", default=os.environ.get("MODELS", "random_forest,gradient_boosting"))
-    p.add_argument("--n-trees", type=int, default=int(os.environ.get("N_TREES", 200)))
+    p.add_argument("--n-trees", type=int, default=int(os.environ.get("N_TREES", 150)))
     p.add_argument("--max-rows", type=int, default=int(os.environ.get("MAX_ROWS", 0)) or None)
     p.add_argument("--synthetic", action="store_true", help="use generated data (offline testing)")
     p.add_argument("--inspect", action="store_true", help="print the dataset schema and exit")

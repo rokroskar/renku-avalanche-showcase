@@ -31,13 +31,13 @@ def default_output_dir() -> Path:
     return Path(base) / "outputs"
 
 
-def build_models(n_trees: int = 200, seed: int = 42) -> dict:
+def build_models(n_trees: int = 150, seed: int = 42) -> dict:
     return {
         # The model family used in Pérez-Guillén et al. (2022).
         "random_forest": make_pipeline(
             SimpleImputer(strategy="median"),
             RandomForestClassifier(
-                n_estimators=n_trees, min_samples_leaf=10, max_depth=18, max_features="sqrt",
+                n_estimators=n_trees, min_samples_leaf=30, max_depth=16, max_features="sqrt",
                 class_weight="balanced", n_jobs=-1, random_state=seed,
             ),
         ),
@@ -76,7 +76,7 @@ def train(
     output_dir: Path | str | None = None,
     test_seasons: list[str] | None = None,
     models: list[str] | None = None,
-    n_trees: int = 200,
+    n_trees: int = 150,
     max_rows: int | None = None,
     seed: int = 42,
     df: pd.DataFrame | None = None,
@@ -138,7 +138,7 @@ def train(
     # Permutation importance on a subsample of the test set (model-agnostic, avoids impurity bias).
     sub = test_df.sample(min(len(test_df), 4000), random_state=seed)
     pi = permutation_importance(
-        best, sub[features], sub["danger"], scoring="f1_macro", n_repeats=3, random_state=seed, n_jobs=-1
+        best, sub[features], sub["danger"], scoring="f1_macro", n_repeats=3, random_state=seed, n_jobs=1
     )
     importance = (
         pd.DataFrame({"feature": features, "importance": pi.importances_mean, "std": pi.importances_std})

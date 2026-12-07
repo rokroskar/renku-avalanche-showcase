@@ -31,13 +31,30 @@ def cpu_quota() -> int | None:
     return None
 
 
+def cpu_request() -> int | None:
+    """CPUs *requested* by the container, recovered from the cgroup v2 cpu.weight Kubernetes sets.
+
+    Used when there is no CPU limit (some GPU classes set only a request). Kubernetes maps a request
+    of r millicores to shares = r * 1024 / 1000 and then to weight = 1 + (shares - 2) * 9999 / 262142.
+    The default weight 100 means "not set by Kubernetes" and is ignored.
+    """
+    try:
+        weight = int(Path("/sys/fs/cgroup/cpu.weight").read_text())
+    except (OSError, ValueError):
+        return None
+    if weight in (1, 100):
+        return None
+    shares = (weight - 1) * 262142 / 9999 + 2
+    return max(1, round(shares / 1024))
+
+
 def available_cpus() -> int:
     try:
         affinity = len(os.sched_getaffinity(0))
     except AttributeError:
         affinity = os.cpu_count() or 1
-    quota = cpu_quota()
-    return min(affinity, quota) if quota else affinity
+    limit = cpu_quota() or cpu_request()
+    return min(affinity, limit) if limit else affinity
 
 
 def limit_threads(log=print) -> int:
@@ -45,7 +62,7 @@ def limit_threads(log=print) -> int:
     n = int(os.environ.get("N_THREADS") or available_cpus())
     for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
         os.environ.setdefault(var, str(n))
-    log(f"CPUs: node has {os.cpu_count()}, container quota {cpu_quota() or 'unlimited'}, "
+    log(f"CPUs: node has {os.cpu_count()}, container limit {cpu_quota() or 'none'}, request {cpu_request() or 'unknown'}, "
         f"affinity {len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else '?'} "
         f"-> using {os.environ['OMP_NUM_THREADS']} threads")
     return n

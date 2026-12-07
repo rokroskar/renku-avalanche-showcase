@@ -40,14 +40,14 @@ def default_output_dir() -> Path:
     return resolve(os.environ.get("OUTPUT_DIR") or "outputs")
 
 
-def build_models(n_trees: int = 150, seed: int = 42) -> dict:
+def build_models(n_trees: int = 150, seed: int = 42, n_jobs: int = -1) -> dict:
     return {
         # The model family used in Pérez-Guillén et al. (2022).
         "random_forest": make_pipeline(
             SimpleImputer(strategy="median"),
             RandomForestClassifier(
                 n_estimators=n_trees, min_samples_leaf=30, max_depth=16, max_features="sqrt",
-                class_weight="balanced", n_jobs=-1, random_state=seed,
+                class_weight="balanced", n_jobs=n_jobs, random_state=seed,
             ),
         ),
         # A fast, compact gradient-boosting alternative that handles missing values natively.
@@ -92,6 +92,7 @@ def train(
     schema: D.Schema | None = None,
     tidy: pd.DataFrame | None = None,
     fetch_geo: bool = True,
+    n_jobs: int = -1,
     log=print,
 ) -> dict:
     t0 = time.time()
@@ -116,7 +117,7 @@ def train(
     X_train, y_train = train_df[features], train_df["danger"]
     X_test, y_test = test_df[features], test_df["danger"]
 
-    candidates = build_models(n_trees, seed)
+    candidates = build_models(n_trees, seed, n_jobs)
     if models:
         candidates = {k: v for k, v in candidates.items() if k in models}
 

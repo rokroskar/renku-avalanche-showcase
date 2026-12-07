@@ -17,6 +17,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+# Must run before numpy/scikit-learn are imported (they start their thread pools on import).
+from avalanche.runtime import limit_threads  # noqa: E402
+
+N_THREADS = limit_threads(log=lambda m: print(m, flush=True))
+
 from avalanche import data as D  # noqa: E402
 from avalanche import model as M  # noqa: E402
 
@@ -62,7 +67,7 @@ def main(argv=None):
 
     metrics = M.train(
         output_dir=a.output_dir, test_seasons=_list(a.test_seasons), models=_list(a.models),
-        n_trees=a.n_trees, max_rows=a.max_rows, df=df, schema=schema, tidy=tidy,
+        n_trees=a.n_trees, max_rows=a.max_rows, df=df, schema=schema, tidy=tidy, n_jobs=N_THREADS,
         log=lambda m: print(m, flush=True),
     )
     best = metrics["models"][metrics["best_model"]]

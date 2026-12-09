@@ -1,0 +1,7 @@
+# Image for the GPU training job (src/train_gpu.py runs from the cloned repository).
+# torch 2.8 wheels bundle CUDA 12.8 and native A100 (sm_80) kernels: works with NVIDIA drivers >= 525.
+torch==2.8.0
+numpy>=2.0
+pandas>=2.2
+scikit-learn==1.9.1
+joblib>=1.4

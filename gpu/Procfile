@@ -1,0 +1,1 @@
+web: echo "GPU training image: run src/train_gpu.py from the cloned repository" && sleep infinity

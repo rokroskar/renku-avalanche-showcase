@@ -84,6 +84,24 @@ In this project, one Polybox folder is attached twice:
 Apps only mount public connectors that need no credentials, so the app reads the job's output
 through the read-only public link to the same folder.
 
+### Deep model on a GPU (long-running job)
+`src/train_gpu.py` trains a Transformer over each station's last 14 days of weather and snowpack
+(`src/avalanche/deep.py`), on the *Train deep model (GPU job)* launcher, whose image is built from `gpu/`.
+Training is sized by time: set `TIME_BUDGET_H` and the learning-rate schedule stretches to fill it.
+Checkpoints are written every `CHECKPOINT_MINUTES` and a restarted job resumes from them.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `TIME_BUDGET_H` | `0` (use `EPOCHS`) | Hours of training in total, shared by the ensemble members |
+| `EPOCHS` | `30` | Epochs when there is no time budget |
+| `D_MODEL`, `LAYERS`, `HEADS` | `256`, `4`, `8` | Transformer size |
+| `WINDOW` | `14` | Days of history per prediction |
+| `BATCH_SIZE`, `LR` | `2048`, `1e-3` | Optimisation |
+| `ENSEMBLE` | `1` | Independently seeded members, averaged at test time |
+| `CHECKPOINT_MINUTES` | `10` | Checkpoint interval |
+
+Results go to `$OUTPUT_DIR/gpu-runs/<run id>/` (`metrics.json` with per-epoch history, `model.pt`).
+
 ### App
 The app serves:
 

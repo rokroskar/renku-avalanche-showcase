@@ -43,8 +43,9 @@ class Config:
     lr: float = 1e-3
     weight_decay: float = 0.05
     label_smoothing: float = 0.05
-    epochs: int = 30            # used when time_budget_h == 0; otherwise an upper bound
+    epochs: int = 30            # used when time_budget_h == 0
     time_budget_h: float = 0.0  # total wall-clock budget for training (all ensemble members)
+    max_epochs: int = 0         # optional cap on epochs per member in a time-budgeted run (0 = none)
     ensemble: int = 1           # independently seeded members, trained one after the other
     warmup_frac: float = 0.03
     val_season: str = "2017-18"  # last training winter, used to pick the best checkpoint
@@ -65,6 +66,34 @@ class Config:
             if v is not None:
                 setattr(cfg, k, v)
         return cfg
+
+
+HELP = {
+    "window": "days of station history per prediction", "d_model": "transformer width", "layers": "transformer layers",
+    "heads": "attention heads", "dropout": "dropout rate", "batch_size": "rows per optimisation step",
+    "lr": "peak learning rate", "weight_decay": "AdamW weight decay", "label_smoothing": "label smoothing",
+    "epochs": "epochs per member when there is no time budget",
+    "time_budget_h": "hours of training in total (shared by ensemble members); 0 = use --epochs",
+    "max_epochs": "cap on epochs per member in a time-budgeted run (0 = none)",
+    "ensemble": "independently seeded members, averaged at test time", "warmup_frac": "share of training spent warming up the learning rate",
+    "val_season": "winter used to pick the best checkpoint", "test_seasons": "held-out winters, comma-separated",
+    "checkpoint_minutes": "minutes between checkpoints", "seed": "random seed", "max_rows": "subsample rows for quick tests (0 = all)",
+}
+
+
+def add_config_arguments(parser) -> None:
+    """One --flag per Config field (e.g. --time-budget-h 6 --d-model 512). Unset flags fall back to the
+    environment variable of the same name (TIME_BUDGET_H, D_MODEL, ...) and then to the default."""
+    g = parser.add_argument_group("training configuration")
+    for name, default in asdict(Config()).items():
+        t = type(default)
+        g.add_argument("--" + name.replace("_", "-"), dest=name, default=None, metavar=name.upper(),
+                       type=(lambda v: tuple(x.strip() for x in v.split(","))) if t is tuple else t,
+                       help=f"{HELP.get(name, '')} (default: {','.join(default) if t is tuple else default})")
+
+
+def config_from_args(args) -> "Config":
+    return Config.from_env(**{k: getattr(args, k) for k in asdict(Config()) if hasattr(args, k)})
 
 
 # ----------------------------------------------------------------------------- data
@@ -268,8 +297,8 @@ def train_member(prep: Prepared, cfg: Config, member: int, budget_s: float | Non
             f"elapsed {state['elapsed'] / 60:.1f} min  ETA {max(eta, 0):.1f} min")
         if not budget_s and state["epoch"] >= cfg.epochs:
             done = True
-        if budget_s and state["epoch"] >= cfg.epochs and cfg.epochs > 0 and os.environ.get("EPOCHS"):
-            done = True  # an explicit EPOCHS caps a time-budgeted run too
+        if budget_s and cfg.max_epochs and state["epoch"] >= cfg.max_epochs:
+            done = True
     state["elapsed"] = time.time() - t_start
     save_ckpt()
     if state["best_state"] is not None:

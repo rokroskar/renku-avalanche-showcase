@@ -85,22 +85,31 @@ Apps only mount public connectors that need no credentials, so the app reads the
 through the read-only public link to the same folder.
 
 ### Deep model on a GPU (long-running job)
-`src/train_gpu.py` trains a Transformer over each station's last 14 days of weather and snowpack
+`src/train_gpu.py` trains a Transformer over each station's recent weather and snowpack history
 (`src/avalanche/deep.py`), on the *Train deep model (GPU job)* launcher, whose image is built from `gpu/`.
-Training is sized by time: set `TIME_BUDGET_H` and the learning-rate schedule stretches to fill it.
-Checkpoints are written every `CHECKPOINT_MINUTES` and a restarted job resumes from them.
+Training is sized by time: `--time-budget-h` stretches the learning-rate schedule to fill the budget.
+Checkpoints are written every `--checkpoint-minutes` and a restarted job resumes from them.
 
-| Variable | Default | Meaning |
+The launcher's arguments are the training flags, so you can change them when you start a job:
+
+```
+--time-budget-h 6 --ensemble 3 --d-model 512 --layers 8 --window 28 --dropout 0.2 --lr 5e-4 --output-dir output/avalanche-showcase
+```
+
+| Flag | Default | Meaning |
 |---|---|---|
-| `TIME_BUDGET_H` | `0` (use `EPOCHS`) | Hours of training in total, shared by the ensemble members |
-| `EPOCHS` | `30` | Epochs when there is no time budget |
-| `D_MODEL`, `LAYERS`, `HEADS` | `256`, `4`, `8` | Transformer size |
-| `WINDOW` | `14` | Days of history per prediction |
-| `BATCH_SIZE`, `LR` | `2048`, `1e-3` | Optimisation |
-| `ENSEMBLE` | `1` | Independently seeded members, averaged at test time |
-| `CHECKPOINT_MINUTES` | `10` | Checkpoint interval |
+| `--time-budget-h` | `0` (use `--epochs`) | Hours of training in total, shared by the ensemble members |
+| `--epochs` / `--max-epochs` | `30` / none | Epochs without a time budget / optional cap with one |
+| `--d-model`, `--layers`, `--heads` | `256`, `4`, `8` | Transformer size |
+| `--window` | `14` | Days of history per prediction |
+| `--batch-size`, `--lr`, `--dropout` | `2048`, `1e-3`, `0.1` | Optimisation |
+| `--ensemble` | `1` | Independently seeded members, averaged at test time |
+| `--checkpoint-minutes` | `10` | Checkpoint interval |
+| `--output-dir` | `outputs` | Where `gpu-runs/<run id>/` is written |
 
-Results go to `$OUTPUT_DIR/gpu-runs/<run id>/` (`metrics.json` with per-epoch history, `model.pt`).
+`python src/train_gpu.py --help` lists all flags. Each one can also be set by the upper-case environment
+variable of the same name; flags take precedence. Results go to `<output dir>/gpu-runs/<run id>/`
+(`metrics.json` with per-epoch history, `model.pt`).
 
 ### App
 The app serves:

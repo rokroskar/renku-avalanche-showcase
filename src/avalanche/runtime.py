@@ -9,6 +9,7 @@ Import and call `limit_threads()` before anything imports numpy or scikit-learn.
 
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path
 
@@ -34,9 +35,10 @@ def cpu_quota() -> int | None:
 def cpu_request() -> int | None:
     """CPUs *requested* by the container, recovered from the cgroup v2 cpu.weight Kubernetes sets.
 
-    Used when there is no CPU limit (some GPU classes set only a request). Kubernetes maps a request
-    of r millicores to shares = r * 1024 / 1000 and then to weight = 1 + (shares - 2) * 9999 / 262142.
-    The default weight 100 means "not set by Kubernetes" and is ignored.
+    Used when there is no CPU limit (the GPU classes set only a request). Kubernetes turns a request of
+    r millicores into cgroup v1 shares = r * 1024 / 1000; runc >= 1.3 maps shares to cgroup v2 weight with
+    weight = 10 ** (L**2 / 612 + 125 * L / 612 - 7 / 34), L = log2(shares). We invert that mapping
+    (on renkulab.io a 7-CPU request gives weight 477). The default weight 100 means "not set" and is ignored.
     """
     try:
         weight = int(Path("/sys/fs/cgroup/cpu.weight").read_text())
@@ -44,8 +46,9 @@ def cpu_request() -> int | None:
         return None
     if weight in (1, 100):
         return None
-    shares = (weight - 1) * 262142 / 9999 + 2
-    return max(1, round(shares / 1024))
+    c = math.log10(weight) + 7 / 34
+    log2_shares = (-125 + math.sqrt(125 ** 2 + 4 * 612 * c)) / 2
+    return max(1, round(2 ** log2_shares / 1024))
 
 
 def available_cpus() -> int:

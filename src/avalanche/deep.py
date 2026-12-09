@@ -16,6 +16,7 @@ import copy
 import json
 import math
 import os
+import shutil
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -337,10 +338,12 @@ def run(df: pd.DataFrame, schema: D.Schema, cfg: Config, output_dir: Path, ckpt_
         f"within ±1 {test_ens['within_one_level']:.3f}" + (f"  | quality-controlled labels: accuracy {tidy_ens['accuracy']:.3f}" if tidy_ens else ""))
 
     run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    run_dir = Path(output_dir) / "gpu-runs" / run_id
-    run_dir.mkdir(parents=True, exist_ok=True)
+    # Write to the job's local work directory first (fast, reliable), then copy to the output directory,
+    # which may be a cloud-storage mount that uploads in the background.
+    local_dir = Path(os.environ.get("RENKU_WORKING_DIR") or ".") / "gpu-runs" / run_id
+    local_dir.mkdir(parents=True, exist_ok=True)
     torch.save({"members": [m["model"].state_dict() for m in members], "config": asdict(cfg), "features": prep.features,
-                "stations": prep.stations, "stats": prep.stats}, run_dir / "model.pt")
+                "stations": prep.stations, "stats": prep.stats}, local_dir / "model.pt")
     metrics = {
         "run_id": run_id, "model": "temporal_transformer", "config": asdict(cfg),
         "device": torch.cuda.get_device_name(0) if device.type == "cuda" else "cpu",
@@ -350,6 +353,15 @@ def run(df: pd.DataFrame, schema: D.Schema, cfg: Config, output_dir: Path, ckpt_
         "history": [m["history"] for m in members],
         "baseline": "gradient boosting (CPU): accuracy 0.712, macro-F1 0.667, quality-controlled accuracy 0.745",
     }
-    (run_dir / "metrics.json").write_text(json.dumps(metrics, indent=2, default=str))
-    log(f"Saved {run_dir}")
+    (local_dir / "metrics.json").write_text(json.dumps(metrics, indent=2, default=str))
+    log(f"Saved {local_dir}")
+    run_dir = Path(output_dir) / "gpu-runs" / run_id
+    copied = 0
+    if run_dir.resolve() != local_dir.resolve():
+        run_dir.mkdir(parents=True, exist_ok=True)
+        for name in ("model.pt", "metrics.json"):  # metrics.json last: readers use it to detect a finished run
+            shutil.copyfile(local_dir / name, run_dir / name)
+            copied += (local_dir / name).stat().st_size
+        log(f"Copied {copied / 1e6:.0f} MB to {run_dir}")
+    metrics["_bytes_copied"] = copied
     return metrics

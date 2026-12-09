@@ -9,8 +9,9 @@ Runs as the "Train deep model (GPU job)" launcher, whose arguments are these fla
 
 Run with --help for all flags. Each flag can also be set by the upper-case environment variable of the
 same name (TIME_BUDGET_H, D_MODEL, ...); flags win.
-Outputs go to $OUTPUT_DIR/gpu-runs/<run id>/; checkpoints to $CHECKPOINT_DIR (default: the job's
-working directory), from which a restarted job resumes.
+Results are written to <work dir>/gpu-runs/<run id>/ and then copied to <output dir>/gpu-runs/<run id>/;
+the job then waits for cloud-storage uploads to finish (longer for more data). Checkpoints stay in the
+job's work directory (<work dir>/checkpoints/<run name>/), from which a restarted job resumes.
 """
 
 import argparse
@@ -57,7 +58,7 @@ def main(argv=None):
     ckpt_dir = M.resolve(a.checkpoint_dir or "checkpoints") / run_name
     log(f"Output: {output_dir}/gpu-runs/   Checkpoints: {ckpt_dir}")
     metrics = deep.run(df, schema, cfg, output_dir, ckpt_dir, tidy=tidy, log=log)
-    M.wait_for_upload(output_dir, log=log)
+    M.wait_for_upload(output_dir, log=log, nbytes=metrics.pop("_bytes_copied", 0))
     log(f"== Done: {sum(metrics['train_minutes']):.1f} min of training, test accuracy {metrics['test']['accuracy']:.3f}")
 
 

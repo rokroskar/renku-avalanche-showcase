@@ -108,8 +108,12 @@ The launcher's arguments are the training flags, so you can change them when you
 | `--output-dir` | `outputs` | Where `gpu-runs/<run id>/` is written |
 
 `python src/train_gpu.py --help` lists all flags. Each one can also be set by the upper-case environment
-variable of the same name; flags take precedence. Results go to `<output dir>/gpu-runs/<run id>/`
-(`metrics.json` with per-epoch history, `model.pt`).
+variable of the same name; flags take precedence.
+
+Checkpoints stay in the job's work directory (`checkpoints/<submission id>/`). Results (`metrics.json` with
+per-epoch history, `model.pt`) are written to `gpu-runs/<run id>/` in the work directory first, then copied
+to `<output dir>/gpu-runs/<run id>/`. When that is a cloud-storage connector, the job then waits for the
+upload: 60 s plus the data size at `UPLOAD_MBPS` (5 MB/s by default).
 
 ### App
 The app serves:

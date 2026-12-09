@@ -275,7 +275,7 @@ def _fuse_mount(path: Path) -> str | None:
     return max(hits, key=len) if hits else None
 
 
-def wait_for_upload(output_dir: Path, log=print):
+def wait_for_upload(output_dir: Path, log=print, nbytes: int = 0):
     """Give rclone time to upload what we just wrote before the job's pod goes away.
 
     rclone mounts cache writes and upload them a few seconds after a file is closed. A job that exits
@@ -285,8 +285,10 @@ def wait_for_upload(output_dir: Path, log=print):
     mount = _fuse_mount(output_dir)
     if not mount:
         return
-    wait = int(os.environ.get("UPLOAD_WAIT", 60))
-    log(f"Output is on a network mount ({mount}); waiting {wait}s for rclone to finish uploading.")
+    # Fixed minimum, plus time for the data at a conservative upload rate (UPLOAD_MBPS, MB/s).
+    wait = int(os.environ.get("UPLOAD_WAIT", 60)) + int(nbytes / (float(os.environ.get("UPLOAD_MBPS", 5)) * 1e6))
+    log(f"Output is on a network mount ({mount}); waiting {wait}s for rclone to finish uploading "
+        f"{nbytes / 1e6:.0f} MB.")
     os.sync()
     time.sleep(wait)
 

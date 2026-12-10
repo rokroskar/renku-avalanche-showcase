@@ -337,7 +337,9 @@ def run(df: pd.DataFrame, schema: D.Schema, cfg: Config, output_dir: Path, ckpt_
     log(f"Test (bulletin labels): accuracy {test_ens['accuracy']:.3f}  macro-F1 {test_ens['macro_f1']:.3f}  "
         f"within ±1 {test_ens['within_one_level']:.3f}" + (f"  | quality-controlled labels: accuracy {tidy_ens['accuracy']:.3f}" if tidy_ens else ""))
 
-    run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    # The run name (the checkpoint folder: the job's submission id by default) keeps runs that finish
+    # in the same second from writing to the same output folder.
+    run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + f"-{Path(ckpt_dir).name}"
     # Write to the job's local work directory first (fast, reliable), then copy to the output directory,
     # which may be a cloud-storage mount that uploads in the background.
     local_dir = Path(os.environ.get("RENKU_WORKING_DIR") or ".") / "gpu-runs" / run_id
